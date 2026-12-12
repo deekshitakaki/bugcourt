@@ -1,0 +1,11 @@
+{
+  "GET /orders/{order_id}": "IDOR",
+  "GET /v2/orders/{order_id}": "SAFE",
+  "GET /search": "SQLI",
+  "GET /v2/search": "SAFE",
+  "GET /admin/export": "MISSING_AUTH",
+  "GET /health": "SAFE",
+  "GET /orders/{order_id}/invoice": "IDOR",
+  "GET /v2/orders/{order_id}/invoice": "SAFE",
+  "GET /products/{sku}": "SAFE"
+}
