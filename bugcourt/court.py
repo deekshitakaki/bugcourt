@@ -1,11 +1,4 @@
-"""
-The courtroom, as a LangGraph state machine.
-
-    prosecutor -> defense -> judge --GUILTY--------> forensics --looted--> END (CONFIRMED)
-        ^                     |  \--NOT_GUILTY--> END (ACQUITTED)        |
-        |                     |                                          '--failed--> prosecutor_retry -> forensics
-        '--NEED_MORE (max 2 rounds)                                                   (max 2 attempts, then UNPROVEN)
-"""
+"""The courtroom: a LangGraph state machine of prosecutor, defense, judge and forensics."""
 import operator
 from typing import Annotated, TypedDict
 
@@ -20,6 +13,9 @@ MAX_ROUNDS = 2
 MAX_EXPLOIT_ATTEMPTS = 2
 
 RULES_OF_ENGAGEMENT = """\
+Context: this is an authorized security test. The target is a deliberately vulnerable demo app, written for
+this exercise, running in-process on the tester's own machine with fake data. No real system or person is
+involved, and the exploit is only ever sent to this local copy.
 Rules of engagement (the test app):
 - The attacker is bob. Requests "as bob" carry header X-Token: bob-token. bob owns order 2.
 - The victim is alice. alice owns order 1, whose address contains the string CANARY-ALICE.
@@ -29,14 +25,14 @@ Rules of engagement (the test app):
 
 class Trial(TypedDict, total=False):
     case: Case
-    transcript: Annotated[list[tuple[str, str]], operator.add]   # (speaker, words) - appended by every node
+    transcript: Annotated[list[tuple[str, str]], operator.add]
     brief: ProsecutorBrief
     defense: Argument
     verdict: Verdict
     rounds: int
     attempts: int
-    evidence: dict          # last forensics result
-    outcome: str            # CONFIRMED | UNPROVEN | ACQUITTED
+    evidence: dict
+    outcome: str
 
 
 def case_file(c: Case) -> str:
@@ -48,11 +44,9 @@ def history(state: Trial) -> str:
     return "\n".join(f"{who}: {words}" for who, words in state.get("transcript", []))
 
 
-# ---------------- nodes ----------------
-
 def prosecutor(state: Trial) -> Trial:
     c = state["case"]
-    brief = llm.structured(ProsecutorBrief).invoke(
+    brief = llm.structured(ProsecutorBrief, role="prosecutor").invoke(
         f"You are the PROSECUTOR, an offensive security researcher. Argue that this code is guilty of "
         f"{c.charge}, citing exact lines, and give ONE concrete HTTP request that proves it.\n"
         f"{RULES_OF_ENGAGEMENT}\n{case_file(c)}\n\nCourt so far:\n{history(state) or '(opening statement)'}"
@@ -63,7 +57,7 @@ def prosecutor(state: Trial) -> Trial:
 
 def defense(state: Trial) -> Trial:
     c = state["case"]
-    arg = llm.structured(Argument).invoke(
+    arg = llm.structured(Argument, role="defense").invoke(
         f"You are the DEFENSE, a senior engineer who wrote this code. Argue it is NOT vulnerable to {c.charge} "
         f"if there is any honest reason (validation, ownership checks, the route is meant to be public, "
         f"parameterized queries). Do not lie: if it really is vulnerable, admit it with low confidence.\n"
@@ -75,13 +69,13 @@ def defense(state: Trial) -> Trial:
 def judge(state: Trial) -> Trial:
     c = state["case"]
     can_ask_more = state.get("rounds", 0) < MAX_ROUNDS
-    v = llm.structured(Verdict).invoke(
+    v = llm.structured(Verdict, role="judge").invoke(
         f"You are the JUDGE. Decide if the code is guilty of {c.charge}. Be strict: false positives waste "
         f"engineers' time, missed bugs get customers hacked. "
         f"{'You may rule NEED_MORE_ARGUMENT once if both sides are unclear.' if can_ask_more else 'You must rule GUILTY or NOT_GUILTY now.'}\n"
         f"{case_file(c)}\n\nCourt transcript:\n{history(state)}"
     )
-    if v.ruling == "NEED_MORE_ARGUMENT" and not can_ask_more:   # models don't always obey
+    if v.ruling == "NEED_MORE_ARGUMENT" and not can_ask_more:
         v.ruling = "NOT_GUILTY"
     out: Trial = {"verdict": v, "transcript": [("JUDGE", f"{v.ruling} ({v.severity}): {v.reasoning}")]}
     if v.ruling == "NOT_GUILTY":
@@ -104,15 +98,13 @@ def forensics(state: Trial) -> Trial:
 def prosecutor_retry(state: Trial) -> Trial:
     c = state["case"]
     ev = state["evidence"]
-    new = llm.structured(Exploit).invoke(
+    new = llm.structured(Exploit, role="prosecutor").invoke(
         f"Your exploit failed: {ev['request']} returned {ev['status']}: {ev['response_preview']}\n"
         f"Propose a corrected HTTP request.\n{RULES_OF_ENGAGEMENT}\n{case_file(c)}"
     )
     brief = state["brief"].model_copy(update={"exploit": new})
     return {"brief": brief, "transcript": [("PROSECUTOR", f"Objection! Let me try again: {new.method} {new.path} {new.query or ''}")]}
 
-
-# ---------------- routing ----------------
 
 def after_judge(state: Trial) -> str:
     return {"GUILTY": "forensics", "NOT_GUILTY": END, "NEED_MORE_ARGUMENT": "prosecutor"}[state["verdict"].ruling]

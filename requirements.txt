@@ -7,4 +7,5 @@ httpx
 rich
 pydantic>=2
 pytest
+python-dotenv
 # plus ONE model provider, e.g.: langchain-google-genai | langchain-openai | langchain-anthropic | langchain-groq | langchain-ollama

@@ -1,8 +1,4 @@
-"""
-Forensics: actually fires the prosecutor's exploit at the victim app (in-process, via TestClient -
-nothing leaves your machine) and checks for the canary. If bob's request returns CANARY-ALICE,
-the bug is proven. No LLM is involved here: this is the ground truth the LLMs can't argue with.
-"""
+"""Fires the exploit at the in-process test app and checks the response for the canary."""
 from fastapi.testclient import TestClient
 
 from .llm import Exploit
@@ -17,7 +13,7 @@ def client():
     global _client
     if _client is None:
         from victim_app.app import app
-        _client = TestClient(app)
+        _client = TestClient(app, raise_server_exceptions=False)
     return _client
 
 

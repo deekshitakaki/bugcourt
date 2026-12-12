@@ -1,14 +1,13 @@
-"""
-Model access. Set BUGCOURT_MODEL to "provider:model-name" (any chat model LangChain supports),
-e.g. "google_genai:<model>", "openai:<model>", "anthropic:<model>", "groq:<model>", "ollama:<model>".
-Install the matching package (langchain-google-genai, langchain-openai, ...) and set its API key.
-
-Set BUGCOURT_FAKE=1 to run the whole pipeline with canned answers (no key, no cost) while you build.
-"""
+"""Model setup, structured-output schemas, and a fake mode that needs no API key."""
 import os
+import warnings
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+
+load_dotenv()
+warnings.filterwarnings("ignore", message=r".*uses fixed sampling defaults.*")
 
 
 class Argument(BaseModel):
@@ -36,26 +35,32 @@ class Verdict(BaseModel):
 
 
 FAKE = os.getenv("BUGCOURT_FAKE") == "1"
-_llm = None
+ROLES = ("prosecutor", "defense", "judge")
+_models: dict[str, object] = {}
+_FAKE_CTX: dict = {}
 
 
-def structured(schema: type[BaseModel]):
-    """Returns something with .invoke(prompt) -> schema instance."""
+def model_name(role: str | None = None) -> str:
+    """The "provider:model" string for a role: BUGCOURT_MODEL_<ROLE>, else BUGCOURT_MODEL."""
+    name = (role and os.environ.get(f"BUGCOURT_MODEL_{role.upper()}")) or os.environ.get("BUGCOURT_MODEL")
+    if not name:
+        raise SystemExit("Set BUGCOURT_MODEL (e.g. google_genai:<model-name>) or BUGCOURT_FAKE=1")
+    return name
+
+
+def structured(schema: type[BaseModel], role: str | None = None):
     if FAKE:
         return _Fake(schema)
-    global _llm
-    if _llm is None:
+    name = model_name(role)
+    if name not in _models:
         from langchain.chat_models import init_chat_model
 
-        model = os.environ.get("BUGCOURT_MODEL")
-        if not model:
-            raise SystemExit("Set BUGCOURT_MODEL (e.g. google_genai:<model-name>) or BUGCOURT_FAKE=1")
-        _llm = init_chat_model(model, temperature=0)
-    return _llm.with_structured_output(schema)
+        _models[name] = init_chat_model(name, temperature=0)
+    return _models[name].with_structured_output(schema)
 
 
 class _Fake:
-    """Canned answers so the graph runs end to end without an API key. Not smart on purpose."""
+    """Canned answers so the pipeline runs end to end without an API key."""
 
     def __init__(self, schema):
         self.schema = schema
@@ -71,8 +76,6 @@ class _Fake:
             return Argument(argument="[fake] My client is innocent.", confidence=0.4)
         return Verdict(ruling="GUILTY", reasoning="[fake] Prosecution was more convincing.", severity="high")
 
-
-_FAKE_CTX: dict = {}
 
 
 def _template_exploit(case) -> Exploit:

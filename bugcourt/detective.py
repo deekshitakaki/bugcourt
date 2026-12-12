@@ -1,8 +1,4 @@
-"""
-The Detective: reads Python source with tree-sitter (no LLM) and opens a case file
-for every route that *might* be vulnerable. It is allowed to be paranoid: the court
-decides later which suspects are actually guilty.
-"""
+"""Static analysis with tree-sitter: finds FastAPI routes and opens a case for each suspicious one."""
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -14,8 +10,8 @@ PY = Language(tspython.language())
 PARSER = Parser(PY)
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
-AUTH_HINTS = ("user", "auth", "token", "login", "session")  # names that suggest an auth dependency
-OWNER_HINTS = ("user_id", "owner_id", "user[", "owner")       # SQL text that suggests ownership scoping
+AUTH_HINTS = ("user", "auth", "token", "login", "session")
+OWNER_HINTS = ("user_id", "owner_id", "user[", "owner")
 SQL_SINKS = {"execute", "executemany", "text", "raw"}
 
 
@@ -40,17 +36,15 @@ class Route:
 @dataclass
 class Case:
     case_id: str
-    charge: str            # IDOR | SQLI | MISSING_AUTH
-    route: str             # e.g. "GET /orders/{order_id}"
+    charge: str
+    route: str
     file: str
     line: int
-    evidence: str          # why the detective is suspicious
-    code: str              # route source + helper functions it calls
+    evidence: str
+    code: str
     path_params: list[str]
     query_params: list[str]
 
-
-# ---------- tree walking helpers ----------
 
 def walk(node: Node):
     yield node
@@ -59,7 +53,6 @@ def walk(node: Node):
 
 
 def is_dynamic_string(node: Node) -> bool:
-    """f-string with {interpolation}, "a" + b, "..." % x, or "...".format(x)"""
     if node.type == "string":
         return any(c.type == "interpolation" for c in node.children)
     if node.type == "binary_operator":
@@ -71,7 +64,6 @@ def is_dynamic_string(node: Node) -> bool:
 
 
 def parse_params(params: Node) -> tuple[list[str], list[str]]:
-    """returns (plain param names, Depends(...) target names)"""
     plain, deps = [], []
     for p in params.named_children:
         name_node = p.child_by_field_name("name") or (p if p.type == "identifier" else p.named_children[0])
@@ -117,8 +109,6 @@ def called_names(func: Node) -> list[str]:
     return names
 
 
-# ---------- main entry points ----------
-
 def scan_file(path: str | Path) -> tuple[list[Route], dict[str, Node]]:
     src = Path(path).read_bytes()
     tree = PARSER.parse(src)
@@ -163,7 +153,6 @@ def scan_file(path: str | Path) -> tuple[list[Route], dict[str, Node]]:
 
 
 def reachable_sinks(route: Route, helpers: dict[str, Node], depth: int = 2) -> tuple[list[dict], list[str]]:
-    """sinks in the route itself + sinks inside helper functions it calls (lightweight reachability)."""
     sinks, helper_src, seen = list(route.sinks), [], set()
     frontier = [c for c in route.calls if c in helpers]
     for _ in range(depth):
@@ -197,14 +186,12 @@ def investigate(path: str | Path) -> list[Case]:
                 path_params=r.path_params, query_params=r.query_params,
             ))
 
-        # SQL injection: a dynamic string reaches a SQL sink
         for s in sinks:
             if s["dynamic"]:
                 via = f" (via {s['via']}())" if "via" in s else ""
                 open_case("SQLI", f"line {s['line']}{via}: query built with string formatting: {s['sql'][:80]}")
                 break
 
-        # IDOR: an *_id path param reaches SQL that never mentions an owner/user column
         id_params = [p for p in r.path_params if p.endswith("id")]
         if id_params and sinks:
             unscoped = [s for s in sinks if not any(h in s["sql"].lower() for h in OWNER_HINTS)]
@@ -212,7 +199,6 @@ def investigate(path: str | Path) -> list[Case]:
                 via = sorted({s.get("via", r.func_name) for s in sinks})
                 open_case("IDOR", f"path param {id_params} used in queries with no owner filter (in {', '.join(via)})")
 
-        # Missing auth: other routes use an auth dependency, this one does not
         if any_auth and not r.auth_deps:
             open_case("MISSING_AUTH", "route has no auth dependency while other routes do")
 
